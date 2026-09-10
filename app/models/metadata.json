@@ -1,0 +1,33 @@
+{
+  "classes": [
+    "Compiler Design",
+    "Computer Networks",
+    "Data Structures & Algorithms",
+    "Database Management Systems",
+    "Operating Systems"
+  ],
+  "metrics": {
+    "num_samples": 165,
+    "classes": [
+      "Compiler Design",
+      "Computer Networks",
+      "Data Structures & Algorithms",
+      "Database Management Systems",
+      "Operating Systems"
+    ],
+    "naive_bayes": {
+      "accuracy": 0.8,
+      "f1_macro": 0.7875270024093555,
+      "precision_macro": 0.8237142857142856,
+      "recall_macro": 0.7885714285714286,
+      "latency_ms": 0.069
+    },
+    "svm": {
+      "accuracy": 0.806060606060606,
+      "f1_macro": 0.7935097125097125,
+      "precision_macro": 0.8277085137085136,
+      "recall_macro": 0.7942857142857143,
+      "latency_ms": 0.568
+    }
+  }
+}

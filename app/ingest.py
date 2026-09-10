@@ -1,30 +1,34 @@
 """
-NoteMind AI — Document Ingestion Pipeline
+NoteMind AI — Document Ingestion Pipeline with Automatic Subject Classification
 Supports: PDF, TXT, DOCX
 Chunking:  Sentence-based
+Classification: TF-IDF + SVM / Naive Bayes (Subject labeling: OS, DBMS, CN, DSA, Compiler Design)
 Embedding: MiniLM (sentence-transformers)
-Storage:   Qdrant
+Storage:   Qdrant (Local disk ./qdrant_storage or remote host)
 """
 
-from dotenv import load_dotenv
-load_dotenv()
+from __future__ import annotations
 import os
+import sys
 import uuid
 import argparse
 from pathlib import Path
+from typing import Literal
 
-# --- Text extraction ---
-import fitz                         # PyMuPDF  (pip install pymupdf)
-import docx                         # python-docx
-import nltk                         # sentence tokeniser
+from dotenv import load_dotenv
+load_dotenv()
+
+if str(Path(__file__).parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).parent.parent))
+
+import fitz                         
+import docx                        
+import nltk                        
 nltk.download("punkt", quiet=True)
 nltk.download("punkt_tab", quiet=True)
 from nltk.tokenize import sent_tokenize
 
-# --- Embedding ---
 from sentence_transformers import SentenceTransformer
-
-# --- Qdrant ---
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -32,25 +36,24 @@ from qdrant_client.models import (
     PointStruct,
 )
 
+try:
+    from app.classifier import SubjectClassifier
+    from app.retrieval import create_qdrant_client
+except ImportError:
+    from classifier import SubjectClassifier
+    from retrieval import create_qdrant_client
 
-# ─────────────────────────────────────────────
-# Configuration  (override via env or CLI)
-# ─────────────────────────────────────────────
 
-QDRANT_HOST       = os.getenv("QDRANT_HOST", "localhost")
-QDRANT_PORT       = int(os.getenv("QDRANT_PORT", 6333))
-COLLECTION_NAME   = os.getenv("QDRANT_COLLECTION", "notemind")
-EMBEDDING_MODEL   = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-VECTOR_DIM        = 384          # MiniLM-L6-v2 output dimension
+QDRANT_HOST         = os.getenv("QDRANT_HOST", "localhost")
+QDRANT_PORT         = int(os.getenv("QDRANT_PORT", 6333))
+COLLECTION_NAME     = os.getenv("QDRANT_COLLECTION", "notemind")
+EMBEDDING_MODEL     = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+VECTOR_DIM          = 384         
+STORAGE_PATH        = os.getenv("QDRANT_STORAGE_PATH", "./qdrant_storage")
 
-# Sentence-based chunking controls
 SENTENCES_PER_CHUNK = int(os.getenv("SENTENCES_PER_CHUNK", 5))
-SENTENCE_OVERLAP    = int(os.getenv("SENTENCE_OVERLAP", 1))   # sentences shared between chunks
+SENTENCE_OVERLAP    = int(os.getenv("SENTENCE_OVERLAP", 1))   
 
-
-# ─────────────────────────────────────────────
-# Text Extraction
-# ─────────────────────────────────────────────
 
 def extract_text_pdf(path: Path) -> str:
     doc = fitz.open(str(path))
@@ -80,18 +83,13 @@ def extract_text(path: Path) -> str:
     return EXTRACTORS[ext](path)
 
 
-# ─────────────────────────────────────────────
-# Sentence-Based Chunking
-# ─────────────────────────────────────────────
-
-def chunk_sentences(text: str,
-                    sentences_per_chunk: int = SENTENCES_PER_CHUNK,
-                    overlap: int = SENTENCE_OVERLAP) -> list[str]:
+def chunk_sentences(
+    text: str,
+    sentences_per_chunk: int = SENTENCES_PER_CHUNK,
+    overlap: int = SENTENCE_OVERLAP,
+) -> list[str]:
     """
     Split text into overlapping sentence windows.
-
-    Example with sentences_per_chunk=3, overlap=1:
-        [S1 S2 S3], [S3 S4 S5], [S5 S6 S7], …
     """
     sentences = sent_tokenize(text)
     sentences = [s.strip() for s in sentences if s.strip()]
@@ -107,12 +105,12 @@ def chunk_sentences(text: str,
     return chunks
 
 
-# ─────────────────────────────────────────────
-# Qdrant Helpers
-# ─────────────────────────────────────────────
-
 def get_or_create_collection(client: QdrantClient, name: str, dim: int) -> None:
-    existing = {c.name for c in client.get_collections().collections}
+    try:
+        existing = {c.name for c in client.get_collections().collections}
+    except Exception:
+        existing = set()
+
     if name not in existing:
         client.create_collection(
             collection_name=name,
@@ -123,33 +121,42 @@ def get_or_create_collection(client: QdrantClient, name: str, dim: int) -> None:
         print(f"[qdrant] Using existing collection '{name}'.")
 
 
-def upsert_chunks(client: QdrantClient,
-                  collection: str,
-                  chunks: list[str],
-                  embeddings,          # np.ndarray shape (N, dim)
-                  metadata: dict) -> None:
-    points = [
-        PointStruct(
+def upsert_chunks_with_subjects(
+    client: QdrantClient,
+    collection: str,
+    chunks: list[str],
+    embeddings,  # np.ndarray shape (N, dim)
+    classifications: list[dict],
+    base_metadata: dict,
+) -> None:
+    points = []
+    for i, chunk in enumerate(chunks):
+        cls_info = classifications[i] if i < len(classifications) else {}
+        point = PointStruct(
             id=str(uuid.uuid4()),
             vector=embeddings[i].tolist(),
             payload={
-                "text":       chunk,
+                "text": chunk,
                 "chunk_index": i,
-                **metadata,
+                "subject": cls_info.get("subject", "General"),
+                "subject_confidence": cls_info.get("confidence", 1.0),
+                "classifier_model": cls_info.get("model", "manual"),
+                **base_metadata,
             },
         )
-        for i, chunk in enumerate(chunks)
-    ]
+        points.append(point)
+
     client.upsert(collection_name=collection, points=points)
 
 
-# ─────────────────────────────────────────────
-# Main Ingestion Logic
-# ─────────────────────────────────────────────
-
-def ingest_file(path: Path,
-                model: SentenceTransformer,
-                client: QdrantClient) -> None:
+def ingest_file(
+    path: Path,
+    embed_model: SentenceTransformer,
+    classifier: SubjectClassifier,
+    client: QdrantClient,
+    classifier_model: Literal["svm", "nb"] = "svm",
+    subject_override: str | None = None,
+) -> None:
     print(f"\n[ingest] Processing: {path.name}")
 
     # 1. Extract
@@ -161,24 +168,55 @@ def ingest_file(path: Path,
     # 2. Chunk
     chunks = chunk_sentences(text)
     print(f"  [chunk] {len(chunks)} chunks (window={SENTENCES_PER_CHUNK}, overlap={SENTENCE_OVERLAP})")
+    if not chunks:
+        return
 
-    # 3. Embed
-    embeddings = model.encode(chunks, show_progress_bar=False, convert_to_numpy=True)
+    # 3. Classify Chunks (Ingestion-time Subject Tagging)
+    if subject_override:
+        print(f"  [classify] Manual subject override: '{subject_override}'")
+        classifications = [
+            {"subject": subject_override, "confidence": 1.0, "model": "manual"}
+            for _ in chunks
+        ]
+    else:
+        print(f"  [classify] Auto-tagging {len(chunks)} chunks with {classifier_model.upper()} classifier...")
+        classifications = classifier.predict_batch(chunks, model_type=classifier_model)
+        
+        # Summary distribution of predicted subjects
+        subj_counts: dict[str, int] = {}
+        for c in classifications:
+            subj_counts[c["subject"]] = subj_counts.get(c["subject"], 0) + 1
+        for s, count in sorted(subj_counts.items(), key=lambda x: x[1], reverse=True):
+            print(f"    ↳ {s}: {count} chunks")
+
+    # 4. Embed
+    embeddings = embed_model.encode(chunks, show_progress_bar=False, convert_to_numpy=True)
     print(f"  [embed] Embedded {len(embeddings)} chunks → dim {embeddings.shape[1]}")
 
-    # 4. Upsert
+    # 5. Upsert to Qdrant with subject metadata
     metadata = {
-        "source":    path.name,
+        "source": path.name,
         "file_type": path.suffix.lower().lstrip("."),
     }
-    upsert_chunks(client, COLLECTION_NAME, chunks, embeddings, metadata)
-    print(f"  [qdrant] Upserted {len(chunks)} points.")
+    upsert_chunks_with_subjects(
+        client=client,
+        collection=COLLECTION_NAME,
+        chunks=chunks,
+        embeddings=embeddings,
+        classifications=classifications,
+        base_metadata=metadata,
+    )
+    print(f"  [qdrant] Upserted {len(chunks)} points with subject tags.")
 
 
-def ingest_path(target: Path,
-                model: SentenceTransformer,
-                client: QdrantClient) -> None:
-    """Accept a single file or a directory."""
+def ingest_path(
+    target: Path,
+    embed_model: SentenceTransformer,
+    classifier: SubjectClassifier,
+    client: QdrantClient,
+    classifier_model: Literal["svm", "nb"] = "svm",
+    subject_override: str | None = None,
+) -> None:
     if target.is_file():
         files = [target]
     elif target.is_dir():
@@ -195,18 +233,21 @@ def ingest_path(target: Path,
 
     for f in files:
         try:
-            ingest_file(f, model, client)
+            ingest_file(
+                path=f,
+                embed_model=embed_model,
+                classifier=classifier,
+                client=client,
+                classifier_model=classifier_model,
+                subject_override=subject_override,
+            )
         except Exception as e:
             print(f"  [error] Failed to process {f.name}: {e}")
 
 
-# ─────────────────────────────────────────────
-# CLI Entry Point
-# ─────────────────────────────────────────────
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="NoteMind AI — ingest documents into Qdrant"
+        description="NoteMind AI — ingest documents into Qdrant with Automatic Subject Classification"
     )
     parser.add_argument(
         "path",
@@ -214,24 +255,50 @@ def parse_args() -> argparse.Namespace:
         help="File or directory to ingest (PDF / TXT / DOCX)",
     )
     parser.add_argument(
-        "--host", default=QDRANT_HOST,
-        help=f"Qdrant host (default: {QDRANT_HOST})"
+        "--classifier",
+        choices=["svm", "nb"],
+        default="svm",
+        help="Classifier model to use for chunk tagging (default: svm)",
     )
     parser.add_argument(
-        "--port", type=int, default=QDRANT_PORT,
-        help=f"Qdrant port (default: {QDRANT_PORT})"
+        "--subject",
+        type=str,
+        default=None,
+        help="Manual subject override for all chunks in this document",
     )
     parser.add_argument(
-        "--collection", default=COLLECTION_NAME,
-        help=f"Qdrant collection name (default: {COLLECTION_NAME})"
+        "--host",
+        default=QDRANT_HOST,
+        help=f"Qdrant host (default: {QDRANT_HOST})",
     )
     parser.add_argument(
-        "--sentences", type=int, default=SENTENCES_PER_CHUNK,
-        help=f"Sentences per chunk (default: {SENTENCES_PER_CHUNK})"
+        "--port",
+        type=int,
+        default=QDRANT_PORT,
+        help=f"Qdrant port (default: {QDRANT_PORT})",
     )
     parser.add_argument(
-        "--overlap", type=int, default=SENTENCE_OVERLAP,
-        help=f"Overlapping sentences between chunks (default: {SENTENCE_OVERLAP})"
+        "--storage-path",
+        type=Path,
+        default=Path(STORAGE_PATH),
+        help=f"Local Qdrant storage path (default: {STORAGE_PATH})",
+    )
+    parser.add_argument(
+        "--collection",
+        default=COLLECTION_NAME,
+        help=f"Qdrant collection name (default: {COLLECTION_NAME})",
+    )
+    parser.add_argument(
+        "--sentences",
+        type=int,
+        default=SENTENCES_PER_CHUNK,
+        help=f"Sentences per chunk (default: {SENTENCES_PER_CHUNK})",
+    )
+    parser.add_argument(
+        "--overlap",
+        type=int,
+        default=SENTENCE_OVERLAP,
+        help=f"Overlapping sentences between chunks (default: {SENTENCE_OVERLAP})",
     )
     return parser.parse_args()
 
@@ -239,20 +306,33 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
 
-    # Apply CLI overrides
     global SENTENCES_PER_CHUNK, SENTENCE_OVERLAP, COLLECTION_NAME
     SENTENCES_PER_CHUNK = args.sentences
-    SENTENCE_OVERLAP    = args.overlap
-    COLLECTION_NAME     = args.collection
+    SENTENCE_OVERLAP = args.overlap
+    COLLECTION_NAME = args.collection
 
     print(f"[init] Loading embedding model: {EMBEDDING_MODEL}")
-    model = SentenceTransformer(EMBEDDING_MODEL)
+    embed_model = SentenceTransformer(EMBEDDING_MODEL)
 
-    print(f"[init] Connecting to Qdrant at {args.host}:{args.port}")
-    client = QdrantClient(host=args.host, port=args.port)
+    print(f"[init] Loading Subject Classifier (SVM / Naive Bayes)...")
+    classifier = SubjectClassifier.load_or_train()
+
+    print(f"[init] Initializing Qdrant connection...")
+    client = create_qdrant_client(
+        host=args.host,
+        port=args.port,
+        storage_path=args.storage_path,
+    )
     get_or_create_collection(client, COLLECTION_NAME, VECTOR_DIM)
 
-    ingest_path(args.path, model, client)
+    ingest_path(
+        target=args.path,
+        embed_model=embed_model,
+        classifier=classifier,
+        client=client,
+        classifier_model=args.classifier,
+        subject_override=args.subject,
+    )
     print("\n[done] Ingestion complete.")
 
 

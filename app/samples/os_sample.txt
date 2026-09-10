@@ -1,0 +1,8 @@
+Virtual Memory and Paging in Modern Operating Systems.
+Virtual memory is a memory management capability of an operating system that uses hardware and software to allow a computer to compensate for physical memory shortages by temporarily transferring data from random access memory (RAM) to disk storage.
+Paging is a memory management scheme that eliminates the need for contiguous allocation of physical memory. The physical address space is divided into fixed-size blocks called frames, and logical address space is divided into blocks of the same size called pages.
+When a process executes, its pages are loaded into any available memory frames from backing store disk.
+The hardware uses a Page Table to translate virtual addresses into physical addresses. A Translation Lookaside Buffer (TLB) acts as a hardware cache for page table lookups to dramatically accelerate memory access.
+A page fault interrupt is triggered by hardware when a program accesses a page mapped in virtual address space but not loaded in physical RAM. The OS page fault handler retrieves the required page from disk swap space and updates the page table.
+Demand paging brings pages into memory only when they are referenced during execution. Page replacement algorithms like Least Recently Used (LRU) and First-In-First-Out (FIFO) determine which page frame to evict when memory is full.
+Thrashing occurs when the operating system spends more time swapping pages in and out than executing actual process instructions due to insufficient allocated page frames.

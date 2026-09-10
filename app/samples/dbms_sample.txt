@@ -1,0 +1,7 @@
+Database Management Systems: Normalization and Indexing Mechanisms.
+Database normalization is the process of structuring a relational database in accordance with normal forms (1NF, 2NF, 3NF, BCNF) to reduce data redundancy and improve data integrity.
+First Normal Form (1NF) enforces that table columns hold only atomic (indivisible) values. Second Normal Form (2NF) removes partial dependencies on composite primary keys. Third Normal Form (3NF) eliminates transitive dependencies on non-key attributes.
+ACID properties guarantee reliability in database transactions: Atomicity (all-or-nothing execution), Consistency (maintaining valid database state and constraints), Isolation (concurrency control preventing dirty reads and non-repeatable reads), and Durability (committed transactions persist through system crashes).
+Two-phase locking (2PL) ensures serializability by dividing transaction lock acquisition into a growing phase and a shrinking phase.
+B-Tree and B+ Tree indexes provide efficient O(log n) balanced search, insertion, and deletion operations for SQL query execution plans. Clustered indexes dictate the physical order of data rows on disk, whereas non-clustered indexes contain pointers to row locations.
+Write-Ahead Logging (WAL) ensures durability by writing transaction log records to stable disk storage before modifying database table pages.
